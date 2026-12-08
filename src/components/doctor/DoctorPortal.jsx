@@ -72,7 +72,7 @@ export function DoctorPortal({ navigate }) {
     setLoading(true);
     try {
       const [appts, pts, docs, depts, cons, tests, orders] = await Promise.all([
-        api.getAppointments(),
+        api.getAppointments(doctorUser?.doctor_id ? { doctorId: doctorUser.doctor_id } : {}),
         api.getPatients("", 100),
         api.getDoctors(),
         api.getDepartments(),
@@ -111,13 +111,12 @@ export function DoctorPortal({ navigate }) {
     [departments]
   );
 
-  // Filter queue for the signed-in doctor (fallback to all if doctor_id not matched)
+  // Filter queue strictly for the signed-in doctor
   const myAppointments = useMemo(() => {
-    if (!doctorUser?.doctor_id) return appointments;
-    const mine = appointments.filter(
+    if (!doctorUser?.doctor_id) return [];
+    return appointments.filter(
       (a) => String(a.doctor_id) === String(doctorUser.doctor_id)
     );
-    return mine.length > 0 ? mine : appointments;
   }, [appointments, doctorUser?.doctor_id]);
 
   const activeQueue = myAppointments.filter(
