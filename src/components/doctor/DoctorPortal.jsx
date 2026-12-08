@@ -60,6 +60,13 @@ export function DoctorPortal({ navigate }) {
   ]);
   const [savingConsult, setSavingConsult] = useState(false);
 
+  // Selected patient's previous consultations & lab reports
+  const [patientHistory, setPatientHistory] = useState({
+    loading: false,
+    consultations: [],
+    labOrders: [],
+  });
+
   // Lab order form state
   const [labForm, setLabForm] = useState({
     patient_id: "",
@@ -145,6 +152,40 @@ export function DoctorPortal({ navigate }) {
     return rows;
   }, [consultations]);
 
+  async function loadPatientMedicalHistory(patientId) {
+    if (!patientId) {
+      setPatientHistory({ loading: false, consultations: [], labOrders: [] });
+      return;
+    }
+    setPatientHistory((prev) => ({ ...prev, loading: true }));
+    try {
+      const [cons, labs] = await Promise.all([
+        api.getConsultations({ patientId }),
+        api.getLabOrders({ patientId }),
+      ]);
+      setPatientHistory({
+        loading: false,
+        consultations: cons || [],
+        labOrders: labs || [],
+      });
+    } catch {
+      setPatientHistory({ loading: false, consultations: [], labOrders: [] });
+    }
+  }
+
+  async function handleDownloadLabReport(orderId) {
+    try {
+      const res = await api.getLabReportDownloadUrl(orderId);
+      if (res?.signedUrl) {
+        window.open(res.signedUrl, "_blank", "noopener,noreferrer");
+      } else {
+        showToast("Lab report PDF is not uploaded yet.", true);
+      }
+    } catch (err) {
+      showToast(err.message || "Could not open lab report.", true);
+    }
+  }
+
   // Strict 1:1 Consultation check: GET /api/clinical/appointment/:appointmentId first
   async function openConsultationForAppointment(appt) {
     setSelectedApptId(appt.id);
@@ -158,6 +199,8 @@ export function DoctorPortal({ navigate }) {
       status: "completed",
     });
     setMeds([{ drug_name: "", dosage: "", frequency: "", duration_days: "" }]);
+
+    loadPatientMedicalHistory(appt.patient_id);
 
     try {
       const existing = await api.getConsultationByAppointment(appt.id);
@@ -493,37 +536,38 @@ export function DoctorPortal({ navigate }) {
           )}
 
           {activeTab === "consultation" && (
-            <section className="panel-card">
-              <div className="panel-header">
-                <div>
-                  <h2>EMR Consultation &amp; Prescription</h2>
-                  <p className="panel-sub">
-                    {existingConsultId
-                      ? "Editing existing consultation (1:1 appointment link)"
-                      : "Create new clinical consultation"}
-                  </p>
+            <div className="grid-3-1">
+              <section className="panel-card">
+                <div className="panel-header">
+                  <div>
+                    <h2>EMR Consultation &amp; Prescription</h2>
+                    <p className="panel-sub">
+                      {existingConsultId
+                        ? "Editing existing consultation (1:1 appointment link)"
+                        : "Create new clinical consultation"}
+                    </p>
+                  </div>
+                  <select
+                    className="search-input"
+                    value={selectedApptId}
+                    onChange={(e) => {
+                      const found = appointments.find((a) => String(a.id) === e.target.value);
+                      if (found) openConsultationForAppointment(found);
+                    }}
+                  >
+                    <option value="">Select Appointment...</option>
+                    {activeQueue.map((a) => {
+                      const pt = patientMap.get(String(a.patient_id));
+                      return (
+                        <option key={a.id} value={a.id}>
+                          #{a.token_number || "T"} · {pt?.full_name || "Patient"} ({a.date})
+                        </option>
+                      );
+                    })}
+                  </select>
                 </div>
-                <select
-                  className="search-input"
-                  value={selectedApptId}
-                  onChange={(e) => {
-                    const found = appointments.find((a) => String(a.id) === e.target.value);
-                    if (found) openConsultationForAppointment(found);
-                  }}
-                >
-                  <option value="">Select Appointment...</option>
-                  {activeQueue.map((a) => {
-                    const pt = patientMap.get(String(a.patient_id));
-                    return (
-                      <option key={a.id} value={a.id}>
-                        #{a.token_number || "T"} · {pt?.full_name || "Patient"} ({a.date})
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
 
-              <form onSubmit={handleSaveConsultation} className="form-grid">
+                <form onSubmit={handleSaveConsultation} className="form-grid">
                 <div className="field-group full-span">
                   <label className="field-label">Chief Complaint</label>
                   <input
@@ -647,6 +691,108 @@ export function DoctorPortal({ navigate }) {
                 </div>
               </form>
             </section>
+
+            {/* Previous Consultations & Lab Reports for Selected Patient */}
+            <aside className="panel-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <div className="panel-header" style={{ marginBottom: 4 }}>
+                <div>
+                  <h2>Previous Medical History</h2>
+                  <p className="panel-sub">Past consultations &amp; lab reports for this patient</p>
+                </div>
+              </div>
+
+              {!selectedApptId ? (
+                <div className="empty-state">Select an appointment to view patient history.</div>
+              ) : patientHistory.loading ? (
+                <div className="empty-state">Loading previous records...</div>
+              ) : (
+                <>
+                  <div>
+                    <h3 style={{ margin: "0 0 8px", fontSize: 13.5 }}>
+                      Past Consultations ({patientHistory.consultations.length})
+                    </h3>
+                    {patientHistory.consultations.length === 0 ? (
+                      <p className="sub-detail">No previous consultations found.</p>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {patientHistory.consultations.map((c) => {
+                          const docName =
+                            doctors.find((d) => String(d.id) === String(c.doctor_id))?.full_name ||
+                            "Doctor";
+                          const rxList = c.prescriptions || c.prescription_items || [];
+                          return (
+                            <div
+                              key={c.id}
+                              style={{
+                                padding: 10,
+                                borderRadius: "var(--radius-md)",
+                                border: "1px solid var(--border)",
+                                background: "var(--bg-subtle)",
+                                fontSize: 12.5,
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                                <strong>{c.diagnosis || c.chief_complaint || "OPD Consultation"}</strong>
+                                <StatusBadge status={c.status || "completed"} />
+                              </div>
+                              <div className="sub-detail">
+                                {new Date(c.created_at).toLocaleDateString()} · {docName}
+                              </div>
+                              {c.examination_notes && (
+                                <div style={{ marginTop: 4, color: "var(--txt-muted)" }}>
+                                  {c.examination_notes}
+                                </div>
+                              )}
+                              {rxList.length > 0 && (
+                                <div style={{ marginTop: 6, fontSize: 12 }}>
+                                  <strong>Rx:</strong>{" "}
+                                  {rxList.map((r) => r.drug_name).join(", ")}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <h3 style={{ margin: "0 0 8px", fontSize: 13.5 }}>
+                      Lab Reports ({patientHistory.labOrders.length})
+                    </h3>
+                    {patientHistory.labOrders.length === 0 ? (
+                      <p className="sub-detail">No previous lab orders found.</p>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {patientHistory.labOrders.map((o) => (
+                          <div key={o.id} className="doc-row">
+                            <div>
+                              <strong>Order #{String(o.id).slice(0, 8)}</strong>
+                              <div className="sub-detail">
+                                {new Date(o.created_at).toLocaleDateString()} · {o.priority}
+                              </div>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <StatusBadge status={o.status || "pending"} />
+                              {(o.status === "delivered" || o.report_path) && (
+                                <button
+                                  type="button"
+                                  className="btn btn-xs btn-primary"
+                                  onClick={() => handleDownloadLabReport(o.id)}
+                                >
+                                  PDF
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </aside>
+            </div>
           )}
 
           {activeTab === "lab-orders" && (
